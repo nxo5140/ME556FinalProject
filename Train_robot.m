@@ -1,6 +1,21 @@
 function Train_robot()
+% This program trains the neural-network controller with a genetic algorithm (GA). 
+% Training happens with three hand built mazes made, each candidate network drives a simulated tracked robot through those
+% mazes, and how well it drives becomes its fitness score. The robot starts every run with a blank map. Five range sensors fill in the map as it
+% drives, an A* planner uses that map to suggest a route, and the neural network turns the sensor readings and waypoints into left and right track speeds. The finished
+% controller is saved to a .mat file that the Python test notebook loads. The file contains the main function (settings, mazes, training, saving), then
+% the maze making, the simulation of one run and its scoring, the neural network, the A* planner, the genetic algorithm, the plotting, and the robot.
 
 %% Parameters
+% This portion of the code sets every parameter used in training and stores them in one structure, cfg, which is passed to every other function.
+% The robot and its sensors, for example the wheel radius, track spacing, circular footprint, 
+% top track speed, control step, the time limit per run (1000 steps, or 150 s), how close counts 
+% as reaching the goal, and the five sensors. The map cell size and the A* planner settings of how often it may replan, how far obstacles are grown, the
+% extra cost for driving next to an obstacle, and how far ahead the near and far waypoints are on the route.
+% The network size: 10 inputs, 12 hidden neurons, and 2 outputs. The turnaround settings add short extra runs that start facing a wall in order for the network to learn to turn around.
+% The reward settings define the fitness score, and the last block sets the GA setting for population size, number of generations, elites, tournament size,
+% crossover and mutation rates, the shrinking mutation size, the limit on weight values,
+% random immigrants, and the random number seed.
 cfg.wheelRadius=0.15;      
 cfg.trackWidth=0.70;        
 cfg.robotRadius=0.38;       
@@ -53,7 +68,10 @@ cfg.immigrantCount=2;
 cfg.immigrantSigma=1.0;
 cfg.gaSeed=3;
 
-%% output
+%% Output settings
+% This controls what the trainer shows and saves, how often it simulates, whether to plot the final
+% controller, and the output file name. The file name includes the GA seed, so runs with
+% different seeds do not overwrite each other.
 cfg.revision=mfilename;     
 cfg.showTraining=true;
 cfg.showPlots=true;
@@ -62,7 +80,11 @@ cfg.animationFrames=20;
 cfg.outputFile=sprintf('trained_robot_seed%d.mat', cfg.gaSeed);
 
 
-%% compiel mazes
+%% Compile mazes
+% This builds the three training mazes and the list of training runs
+% Each maze is turned into a map of logs and rocks by buildTrack,
+% then makeScenarios creates three runs per maze. one full run from start to goal and two
+% short turnaround runs. Every candidate is scored on all nine.
 mazes={trainingMaze(),trainingMazeB(),trainingMazeC()};
 envs=cell(size(mazes)); scenarios={};
 for m=1:numel(mazes)
@@ -72,6 +94,11 @@ end
 env=envs{1};
 
 %% Training
+% This creates the starting population and runs the genetic
+% algorithm. The random number generator is seeded first, so the same seed always gives the same result.
+%  Most of the 50 starting networks get small random weights. The first  is a hand-designed path follower that simply drives toward the
+% next waypoint, and the second is a slightly perturbed copy of it. runGeneticAlgorithm then returns the 
+% best controller found and the fitness history.
 rng(cfg.gaSeed,'twister');
 population=0.15*randn(cfg.populationSize,cfg.nParameters);
 seed=pathFollowingSeed(cfg);
@@ -80,6 +107,9 @@ population(2,:)=seed+0.05*randn(1,cfg.nParameters);
 [controller,gaHistory]=runGeneticAlgorithm(population,env,cfg,scenarios);
 
 %% Evaluate, report and save
+% This portion of the code re-runs the chosen controller on all nine training runs, saves the results and reports them. 
+% The saved .mat file holds the controller, the full configuration, the fitness history, the mazes and the recorded runs. A short table of each run's
+% outcome, time, progress and fitness is printed, and the final controller's runs are plotted.
 [fit,episodes]=evaluateController(controller,cfg,scenarios);
 isMain=cellfun(@(s) s.fullRun,scenarios);
 trainingEpisode=episodes{1};        
@@ -96,7 +126,12 @@ fprintf('Saved %s (trained by %s)\n',cfg.outputFile,cfg.revision);
 if cfg.showPlots, plotSelected(episodes,cfg,scenarios); end
 end
 
-%% Mazes
+%% Training mazes
+% These define the three training mazes. This makes it easy to design mazes with a main route, loops, dead ends, or whatever may be desired. 
+% Each maze also names the cell where the turnaround runs start and which walls get a rock placed against them.
+%
+% Maze A has a dead end straight ahead with routes around it above and below. Maze B has a longer dead end that stops 
+% just short of the goal. Maze C has a corridor toward the goal that is closed off, so the robot has to find a side gap.
 function t=trainingMaze()
 t.name='Training maze A';
 t.size=[6 5]; t.start=[1 3]; t.goal=[6 3]; t.heading=0;
@@ -128,6 +163,8 @@ t.paths={[1 4;2 4;3 4;4 4;5 4], [4 4;4 3;4 2;5 2;6 2;6 3;6 4], ...
 t.rocks=[2 5 9 13 16 19];
 end
 
+% makeScenarios builds the list of training runs for one maze. The first is the main run from the maze's start to its goal with the full time limit. If turnaround training is
+% on, two more runs start in the dead-end cell angled 20 degrees to either side with a shorter time limit and half the weight in the fitness. 
 function sc=makeScenarios(env,cfg,taCell)
 sc={struct('name',[env.name ' | main'],'env',env,'start',env.start(:), 'heading',env.heading,'maxSteps',cfg.maxSteps,'fullRun',true,'weight',1)};
 if cfg.turnaround.enabled
@@ -140,6 +177,11 @@ for i=1:numel(sc)
     sc{i}.startRoute=env.routeDistance(gridIndex(sc{i}.start,cfg));
 end
 end
+
+% buildTrack turns a maze description into an environment the simulator can use. It lists every boundary between neighbouring cells, removes the ones that the maze's
+% paths open up, and places a log on each remaining boundary. Rocks are then set against the chosen logs, alternating sides. It also sets the field
+% boundaries and map size in cfg, converts the start and goal cells to positions, computes each log's orientation for the sensor and collision checks, and
+% computes the true route distance from every cell to the goal, used only for scoring.
 
 function [env,cfg]=buildTrack(t,cfg)
 pitch=2; thickness=0.30; nx=t.size(1); ny=t.size(2);
@@ -181,7 +223,16 @@ env.routeDistance=buildRouteField(env,cfg);
 startCell=gridIndex(env.start,cfg);
 end
 
-%% Sim run
+%% Simulating and scoring a run
+% This simulates complete runs and scores them. simulateEpisode drives one
+% network through one run, evaluateController combines a network's nine runs into its fitness, and loopSeconds detects spinning in place.
+% simulateEpisode runs one network through one scenario and returns a scored record of the run. Every 0.15 s it repeats the same cycle, measure the five ranges, add
+% to the map, replan the route with A*, pick the near and far waypoints, let the network pick wheel speeds, move the robot, and stop on collision or reaching the goal.
+%
+% Every run scores +8 for reaching the goal, -6 for a collision and up to +3 for progress toward the goal. It
+% loses up to 2 points for spinning in place and up to 1 point for driving closer than 0.15m to obstacles. Main runs also lose 3 points for timing out and a little for
+% elapsed time, and gain up to 1 point for how much of the maze was mapped.
+
 function e=simulateEpisode(c,env,cfg,sc)
 P=cfg.planner; n=sc.maxSteps;
 state=[sc.start(:);sc.heading];
@@ -259,6 +310,8 @@ e.sensorMap=map; e.fitnessParts=parts;
 e.fitness=sum(cell2mat(struct2cell(parts)));
 end
 
+% evaluateController scores one network on all nine training runs. the fitness is the weighted average of the scores, where main runs count fully and turnaround runs
+% count half. This is what the genetic algorithm uses to rank networks.
 function [fit,episodes]=evaluateController(c,cfg,scenarios)
 n=numel(scenarios); episodes=cell(1,n); total=0; weights=0;
 for s=1:n
@@ -269,6 +322,9 @@ end
 fit=total/weights;
 end
 
+% loopSeconds measures how long the robot spent spinning. It moves an 8s window along the run and counts the time where the robot turned a full circle
+% or more while staying within 0.75m of where it begain spinning. an early versions of the controller learned to spin instead of exploring a route, and this lets the fitness
+% penalize that.
 function s=loopSeconds(xy,turn,cfg)
 n=max(1,round(cfg.loop.windowSeconds/cfg.dt)); s=0;
 if numel(turn)<n 
@@ -280,7 +336,12 @@ moved=hypot(xy(k+1,1)-xy(k+1-n,1),xy(k+1,2)-xy(k+1-n,2));
 s=nnz(net>=cfg.loop.minTurn & moved<cfg.loop.radius)*cfg.dt;
 end
 
-%% NN
+%% Neural network
+% This is the learned part of the controller. makeObservation builds the network inputs, neuralController runs the network, makeController unpacks a list
+% numbers from the GA into weight matrices, and pathFollowingSeed builds the hand designed starting network. The first five inputs are the sensor ranges
+% Then is the direction to the near waypoint, 0.8m along the route, as a sine and cosine, the distance to it, and
+% the direction to the far waypoint, 2.0m along the route as a sine and cosine. Directions are given as a sine and cosine rather than an angle, so the input does not
+% jump suddenly from +180 to -180 degrees when the waypoint passes behind the robot.
 function obs=makeObservation(state,ranges,wn,wf,cfg)
 dn=wn-state(1:2); df=wf-state(1:2);
 bn=atan2(dn(2),dn(1))-state(3);
@@ -291,9 +352,15 @@ min(norm(dn)/cfg.planner.lookNear,1);
 sin(bf); cos(bf)];
 end
 
+% neuralController is the network with one hidden layer of 12 tanh neurons and two tanh outputs, with a top speed of 5 rad/s. The two outputs are the
+% right and left track speeds, and they drive the robot.
+
 function wheel=neuralController(c,obs)
 wheel=c.speed_max*tanh(c.W2*tanh(c.W1*obs+c.b1)+c.b2);
 end
+
+% makeController converts one GA candidate into a usable network, the first-layer and second-layer weights and biases. It also
+% adds a description of the network and the robot and planner settings, so the saved controller file can be rebuilt in the Python test exactly the same.
 
 function c=makeController(p,cfg)
 k=0; n=cfg.nHidden*cfg.nInputs;
@@ -317,6 +384,8 @@ c.conventions='x right, y up, heading CCW rad, bearing positive left, outputs ri
 c.trainer=cfg.revision;
 end
 
+% pathFollowingSeed builds a hand designed network that is placed in the first
+% generation.
 function p=pathFollowingSeed(cfg)
 W1=zeros(cfg.nHidden,cfg.nInputs); b1=zeros(cfg.nHidden,1);
 W2=zeros(cfg.nOutputs,cfg.nHidden); b2=zeros(cfg.nOutputs,1);
@@ -327,7 +396,12 @@ W2(:,2)=[1;-1];
 p=[W1(:).' b1.' W2(:).' b2.'];
 end
 
-%% A*
+%% Route planning (A*)
+% This section is the A* route planner. planRoute finds a route on the robot's own map, localReach helps when the robot starts inside an
+% obstacle, aStar is the search itself, and selectWaypoints picks the two points on the route that are passed to the network.
+% planRoute turns the robot's map into a planning grid and finds a route to the goal. Observed obstacles are grown by one cell to allow for the robot's width, and cells
+% right next to an obstacle cost extra, so routes run down the middle of gaps instead of hugging walls. Unknown cells count as free, so the planner tries the
+% most direct way and replans as the sensors find new logs. If the robot is already inside a margin, the search starts from the nearest cells it can reach.
 function path=planRoute(map,state,env,cfg)
 P=cfg.planner; sz=cfg.gridSize; n=P.inflateCells;
 occ=double(map==-1);
@@ -361,6 +435,8 @@ for k=1:2
 end
 end
 
+% localReach finds every cell the robot can reach within a few steps of where it is. planRoute uses
+% these cells as alternative starting points when the robot's own cell is inside a margin.
 function [ids,g0,parent]=localReach(passable,here,rad,sz)
 dist=inf(sz); parent=zeros(sz); dist(here)=0;
 queue=zeros(numel(dist),1); queue(1)=here; head=1; tail=1;
@@ -382,6 +458,7 @@ end
 ids=find(isfinite(dist)); g0=dist(ids);
 end
 
+% traceBack rebuilds the short path from the robot's cell to a reachable cells.
 function p=traceBack(parent,id)
 p=id;
 while parent(p(1))~=0
@@ -389,6 +466,7 @@ while parent(p(1))~=0
 end
 end
 
+% aStar is the A* search over the planning grid.
 function path=aStar(free,cost,starts,g0,goal,sz)
 starts=starts(:); g0=g0(:);
 [gr,gc]=ind2sub(sz,goal);
@@ -428,6 +506,9 @@ end
 path=flipud(path);
 end
 
+% selectWaypoints turns the planned route into the two targets. It finds the route cell closest to the robot, measures distance along the
+% route from there, and picks the points 0.8m and 2.0m ahead using pickAt. If there is no route, both waypoints are the actual goal. cellCenter converts cell
+% numbers to positions.
 function [wn,wf]=selectWaypoints(path,state,env,cfg)
 goal=env.goal(:);
 if isempty(path) 
@@ -457,7 +538,14 @@ function xy=cellCenter(ids,cfg)
 xy=[cfg.bounds(1)+(col-0.5)*cfg.cellSize; cfg.bounds(3)+(row-0.5)*cfg.cellSize];
 end
 
-%% algorithm
+%% Genetic algorithm
+% This section is the genetic algorithm that trains the network. The GA never uses gradients, it only needs each candidate's fitness score.
+% runGeneticAlgorithm runs the training loop for 100 generations. In each generation every candidate is turned into a network and scored on all nine training runs. The
+% candidates are ranked, the best and mean fitness are recorded, and the best network seen in any generation is kept as the result.
+% The next generation is then built in four steps. The 2 best candidates are copied
+% unchanged. Most of the rest come from pairs of parents chosen by tournament with probability their weights are mixed by swapping each one at random, and then about 10% of each child's weights get a small random change. The size of those changes shrinks over training from 0.25 to 0.03, so
+% early generations explore widely and later ones fine tune. Finally, 2 random candidate are added to keep some variety.
+
 function [best,H]=runGeneticAlgorithm(pop,env,cfg,scenarios)
 G=cfg.maxGenerations; N=cfg.populationSize; np=cfg.nParameters; L=cfg.parameterLimit;
 H.generation=0:G; H.best=zeros(1,G+1); H.mean=H.best;
@@ -509,11 +597,15 @@ candidates=randperm(numel(fitness),n);
 [~,i]=max(fitness(candidates)); index=candidates(i);
 end
 
-%% plot
+%% Plotting
+% lightFigure opens a named figure window with a white background.
 function fig=lightFigure(name)
 fig=figure('Name',name,'NumberTitle','off','Color','w');
 end
 
+% showTrainingReplay updates the live training display every few generations. It marks where each candidate's main run ended and how, draws the
+% best candidate turnaround runs, and animates its main run with the near and far waypoints. It plots the best and mean fitness over the generations and the
+%  current population's scores.
 function showTrainingReplay(fig,runs,order,fit,H,g,env,cfg)
 figure(fig); clf(fig);
 ax=subplot(2,2,[1 3]); drawMap(ax,env,cfg);
@@ -564,6 +656,8 @@ for f=unique(round(linspace(1,main.steps+1,cfg.animationFrames)))
 end
 end
 
+% plotSelected shows the final controller after training. For each maze it draws every
+% training runs path and the right and left track commands over time.
 function plotSelected(episodes,cfg,scenarios)
 names=cellfun(@(s) s.env.name,scenarios,'UniformOutput',false);
 [tracks,~,group]=unique(names,'stable');
@@ -588,6 +682,7 @@ for m=1:numel(tracks)
 end
 end
 
+% drawMap draws a maze logs (via drawLogs), rocks, the start, and the goal with its tolerance circle. drawLogs draws each log as a rotated rectangle.
 function drawMap(ax,env,cfg)
 hold(ax,'on'); axis(ax,'equal'); axis(ax,cfg.bounds); grid(ax,'on');
 xlabel(ax,'x (m)'); ylabel(ax,'y (m)');
@@ -611,7 +706,9 @@ for j=1:size(logs,1)
 end
 end
 
-%% Sim
+%% Robot, sensor and collision models
+% This models the robot map. segmentCollision and collisionClearance check contact with obstacles, stepRobot moves the robot, updateMap
+% and measureRays model the sensors and the map, and the remaining helpers help with geometry, the grid and the scoring distance field.
 function hit=segmentCollision(a,b,env,cfg)
 r=cfg.robotRadius; lim=cfg.bounds;
 hit=any(min(a,b)<=[lim(1);lim(3)]+r) || any(max(a,b)>=[lim(2);lim(4)]-r);
@@ -639,6 +736,8 @@ if ~isempty(env.rocks)
 end
 end
 
+% collisionClearance measures the gap between the robot's edge and the nearest edge. It is used for the near-miss penalty and recorded as the runs
+% minimum clearance.
 function c=collisionClearance(p,env,cfg)
 r=cfg.robotRadius; b=cfg.bounds;
 c=min([p(1)-b(1), b(2)-p(1), p(2)-b(3), b(4)-p(2)])-r; 
@@ -652,6 +751,11 @@ if ~isempty(env.rocks)
 end
 end
 
+% stepRobot is the differential-drive model of the tracked machine. The two track speeds
+% give a forward speed v = r(uR + uL)/2 and a turn rate w = r(uR - uL)/L, where r is the
+% wheel radius and L the track spacing. The robot then follows the exact circular arc
+% these produce over one time step, or a straight line when it is not turning. Equal
+% track speeds drive straight and opposite speeds pivot the robot in place.
 function state=stepRobot(state,wheel,cfg)
 v=cfg.wheelRadius*(wheel(1)+wheel(2))/2;
 omega=cfg.wheelRadius*(wheel(1)-wheel(2))/cfg.trackWidth;
@@ -664,6 +768,8 @@ end
 state=[state(1:2)+delta; wrapAngle(theta+dtheta)];
 end
 
+% updateMap adds one set of sensor readings to the map, where each cell is unknown (0), free (1), or occupied (-1). Cells along each sensor, up to the point it hit
+% something, are marked free, and the cell where it hit is marked occupied. A sensor that reaches its full 5m marks nothing occupied, and the robot's own cell is always free.
 function map=updateMap(state,ranges,map,cfg)
 angles=state(3)+cfg.sensorAngles(:).';
 dx=cos(angles); dy=sin(angles);
@@ -681,6 +787,9 @@ end
 map(gridIndex(state(1:2),cfg))=1;
 end
 
+% measureRays simulates the five sensors. For each ray it finds the distance to the edge, the nearest log and the nearest rock, capped
+% at 5m. For logs, each ray is rotated into the log's own frame with logCoordinates, which turns the problem into a simple box intersection with boxEntry and slab. For rocks it
+% solves the sensor and circle intersection directly.
 function ranges=measureRays(state,env,cfg)
 angles=state(3)+cfg.sensorAngles(:); dx=cos(angles); dy=sin(angles);
 b=cfg.bounds; x=state(1); y=state(2);
@@ -723,6 +832,7 @@ outside=parallel & abs(origin)>halfSize;
 near(outside)=inf; far(outside)=-inf;
 end
 
+% gridIndex converts positions to map cell numbers and keeps them inside the grid.
 function id=gridIndex(points,cfg)
 nx=ceil(diff(cfg.bounds(1:2))/cfg.cellSize);
 ny=ceil(diff(cfg.bounds(3:4))/cfg.cellSize);
@@ -731,6 +841,9 @@ row=max(1,min(ny,1+floor((points(2,:)-cfg.bounds(3))/cfg.cellSize)));
 id=row+(col-1)*ny;
 end
 
+% buildRouteField is used for scoring only and is never seen by the robot. It finds the true shortest route distance from every cell to the goal, avoiding obstacles grown by
+% the robot's radius, using a breadth-first search outward from the goal. A run's progress is how much this distance dropped from the start to the closest point the
+% robot reached.
 function field=buildRouteField(env,cfg)
 h=cfg.cellSize; b=cfg.bounds;
 nx=ceil(diff(b(1:2))/h); ny=ceil(diff(b(3:4))/h);
@@ -764,6 +877,7 @@ while head<=tail
 end
 end
 
+% wrapAngle keeps an angle between -180 and +180 degrees.
 function angle=wrapAngle(angle)
 angle=mod(angle+pi,2*pi)-pi;
 end
